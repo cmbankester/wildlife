@@ -3,7 +3,13 @@ services:
     image: eclipse-mosquitto:2
     container_name: mosquitto
     restart: unless-stopped
-    ports: ["1883:1883"]
+    # Every published port binds to ci-wkr5's LAN address (a static lease on the
+    # Pi-hole) rather than 0.0.0.0, so nothing answers on Tailscale or IPv6.
+    # Docker runs rootless here, so ufw filters these ports too: each one needs
+    # an allow rule for 192.168.1.0/24. Localhost doesn't reach them -- use
+    # 192.168.1.220. The lease arrives after Docker starts at boot, so
+    # /etc/sysctl.d/60-nonlocal-bind.conf lets these binds succeed before it.
+    ports: ["192.168.1.220:1883:1883"]
     volumes:
       - ./mosquitto/config:/mosquitto/config
       - ./mosquitto/data:/mosquitto/data
@@ -18,8 +24,11 @@ services:
     image: ghcr.io/blakeblackshear/frigate:stable@sha256:d4351369984d4a9e2a49ac59736f6490856a7ea11f7790040746d21496967010
     container_name: frigate
     restart: unless-stopped
-    privileged: true
     shm_size: "256mb"          # see calculation below
+    # The render node is all VAAPI needs, so Frigate isn't privileged. A
+    # rootless container sees the device as nobody:nogroup, so only its
+    # "other" bits apply; /etc/udev/rules.d/70-render-node-mode.rules makes
+    # it mode 0666.
     devices:
       - /dev/dri/renderD128:/dev/dri/renderD128   # Intel iGPU
     volumes:
@@ -30,8 +39,8 @@ services:
         target: /tmp/cache
         tmpfs: { size: 1000000000 }
     ports:
-      - "8971:8971"    # authenticated UI
-      - "8554:8554"    # RTSP restream
+      - "192.168.1.220:8971:8971"    # authenticated UI
+      - "192.168.1.220:8554:8554"    # RTSP restream
     depends_on: [mosquitto]
 
   birdnet-go:
@@ -45,9 +54,14 @@ services:
     # binds 8090 -- and 8080 is the first port anything reaches for. Same
     # 1-prefix convention mediamtx uses below to stay off Frigate's 8554.
     # The container still listens on 8080; only the host side moves.
-    ports: ["18080:8080"]
+    ports: ["192.168.1.220:18080:8080"]
     environment:
       - TZ=America/Chicago
+      # The entrypoint chowns /config and /data to this uid and then drops to
+      # it. Rootless Docker maps container root to cbankester and container uid
+      # 1000 to host uid 100999, so 0 keeps these files owned by cbankester.
+      - BIRDNET_UID=0
+      - BIRDNET_GID=0
     volumes:
       - ./birdnet-go/config:/config
       - ./birdnet-go/data:/data
@@ -61,4 +75,4 @@ services:
     # loops the fixture itself now. Start it with:
     #   docker compose --profile bench up -d
     profiles: [bench]
-    ports: ["18554:8554"]   # NOT 8554 — Frigate already binds that
+    ports: ["192.168.1.220:18554:8554"]   # NOT 8554 — Frigate already binds that
